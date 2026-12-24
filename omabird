@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# omabird: everything the bar widget asks of NetBird, as JSON on stdout.
+#
+#   omabird json              status, peers and networks in one reading
+#   omabird up | down         connect / disconnect
+#   omabird exit NAME|none    route the internet through exit node NAME, or
+#                             through none; connects first when down
+#   omabird route NAME on|off select or deselect a non-exit network
+#
+# The NetBird daemon's socket is open to every user, so nothing here needs
+# root. Actions print {"ok":true} or {"ok":false,"error":"..."}.
+
+set -u
+
+STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/omabird"
+CACHE="$STATE_DIR/networks.json"
+
+ok() { printf '{"ok":true}\n'; }
+fail() { jq -cn --arg error "$1" '{ok:false, error:$error}'; exit 1; }
+
+command -v netbird >/dev/null || fail "netbird is not installed"
+command -v jq >/dev/null || { printf '{"ok":false,"error":"jq is not installed"}\n'; exit 1; }
+
+# The daemon's own word for its state: Connected, Connecting, Idle,
+# NeedsLogin, LoginFailed, SessionExpired. Empty when it isn't answering.
+daemon_status() {
+  timeout 8 netbird status --json 2>/dev/null | jq -r '.daemonStatus // empty' 2>/dev/null
+}
+
+# `netbird networks list` has no JSON form. Each entry is
+#     - ID: Home
+#       Network: 0.0.0.0/0, ::/0      (or "Domains: a.example, b.example")
+#       Status: Selected
+# An exit node is a network that carries a default route.
+networks_json() {
+  local text
+  text=$(timeout 8 netbird networks list 2>/dev/null) || return 1
+  printf '%s\n' "$text" | awk '
+    function flush() { if (id != "") printf "%s\t%s\t%s\n", id, range, status; id = ""; range = ""; status = "" }
+    { sub(/^[ \t]+/, "") }
+    /^- ID: /     { flush(); id = substr($0, 7); next }
+    /^Network: /  { range = substr($0, 10); next }
+    /^Domains: /  { range = substr($0, 10); next }
+    /^Status: /   { status = substr($0, 9); next }
+    END { flush() }
+  ' | jq -cRn '
+    [inputs | split("\t") | select(length == 3) | {
+      id: .[0],
+      ranges: (.[1] | split(", ")),
+      selected: (.[2] == "Selected")
+    } | .exit = (.ranges | any(. == "0.0.0.0/0" or . == "::/0"))]'
+}
+
+cmd_json() {
+  local status daemon networks live=false
+  status=$(timeout 8 netbird status --json 2>/dev/null)
+  if [[ -z $status ]] || ! jq -e . >/dev/null 2>&1 <<<"$status"; then
+    jq -cn '{ok:true, daemon:"unreachable", networks:[], networksLive:false}'
+    return
+  fi
+  daemon=$(jq -r '.daemonStatus // ""' <<<"$status")
+
+  # Networks can only be listed while connected, and the list is empty for a
+  # moment after connecting. The last filled list is kept so the panel can
+  # still offer the exit nodes when down.
+  networks=""
+  if [[ $daemon == Connected ]] && networks=$(networks_json) && [[ -n $networks && $networks != "[]" ]]; then
+    live=true
+    mkdir -p "$STATE_DIR" && printf '%s\n' "$networks" >"$CACHE.tmp" && mv "$CACHE.tmp" "$CACHE"
+  else
+    networks=$(jq -c . "$CACHE" 2>/dev/null) || networks="[]"
+  fi
+
+  jq -c --argjson networks "${networks:-[]}" --argjson live "$live" '{
+    ok: true,
+    daemon: (.daemonStatus // ""),
+    profile: (.profileName // ""),
+    ip: (.netbirdIp // ""),
+    ip6: (.netbirdIpv6 // ""),
+    fqdn: (.fqdn // ""),
+    version: (.daemonVersion // ""),
+    management: {url: (.management.url // ""), connected: (.management.connected // false), error: (.management.error // "")},
+    signal: {connected: (.signal.connected // false), error: (.signal.error // "")},
+    relays: {total: (.relays.total // 0), available: (.relays.available // 0)},
+    dns: [(.dnsServers // [])[] | select(.enabled) | {servers: (.servers // []), domains: (.domains // [])}],
+    peers: {
+      total: (.peers.total // 0),
+      connected: (.peers.connected // 0),
+      details: [(.peers.details // [])[] | {
+        fqdn: (.fqdn // ""),
+        ip: (.netbirdIp // ""),
+        status: (.status // ""),
+        type: (.connectionType // ""),
+        latencyMs: ((.latency // 0) / 1000000),
+        rx: (.transferReceived // 0),
+        tx: (.transferSent // 0)
+      }]
+    },
+    networks: $networks,
+    networksLive: $live
+  }' <<<"$status"
+}
+
+needs_login() {
+  case "$1" in NeedsLogin|LoginFailed|SessionExpired) return 0 ;; esac
+  return 1
+}
+
+# Connect and wait for the network list. For a second or so after connecting
+# the daemon answers with an empty list, so wait for a filled one; a peer
+# with no networks at all just waits the few seconds out.
+ensure_up() {
+  local daemon out
+  daemon=$(daemon_status)
+  [[ -n $daemon ]] || fail "The NetBird daemon isn't answering"
+  needs_login "$daemon" && fail "Login needed: run 'netbird up' in a terminal"
+  if [[ $daemon != Connected ]]; then
+    out=$(timeout 45 netbird up 2>&1) || fail "${out##*$'\n'}"
+  fi
+  local list
+  for _ in $(seq 16); do
+    list=$(networks_json 2>/dev/null) && [[ -n $list && $list != "[]" ]] && return 0
+    sleep 0.5
+  done
+  return 0
+}
+
+cmd_up() {
+  local daemon out
+  daemon=$(daemon_status)
+  [[ -n $daemon ]] || fail "The NetBird daemon isn't answering"
+  needs_login "$daemon" && fail "Login needed: run 'netbird up' in a terminal"
+  out=$(timeout 45 netbird up 2>&1) || fail "${out##*$'\n'}"
+  ok
+}
+
+cmd_down() {
+  local out
+  out=$(timeout 30 netbird down 2>&1) || fail "${out##*$'\n'}"
+  ok
+}
+
+cmd_exit() {
+  local target="${1:-}" networks out other
+  [[ -n $target ]] || fail "usage: omabird exit NAME|none"
+  ensure_up
+  networks=$(networks_json) || fail "Couldn't list networks"
+  if [[ $target != none ]]; then
+    jq -e --arg id "$target" 'any(.[]; .exit and .id == $id)' <<<"$networks" >/dev/null \
+      || fail "No exit node named $target"
+    # The new one goes on before the old one comes off, so traffic never
+    # falls back to the direct route in between.
+    out=$(timeout 15 netbird networks select -a "$target" 2>&1) || fail "${out##*$'\n'}"
+  fi
+  while IFS= read -r other; do
+    [[ -n $other ]] || continue
+    out=$(timeout 15 netbird networks deselect "$other" 2>&1) || fail "${out##*$'\n'}"
+  done < <(jq -r --arg id "$target" '.[] | select(.exit and .selected and .id != $id) | .id' <<<"$networks")
+  ok
+}
+
+cmd_route() {
+  local target="${1:-}" want="${2:-}" networks out
+  [[ -n $target && ( $want == on || $want == off ) ]] || fail "usage: omabird route NAME on|off"
+  networks=$(networks_json) || fail "Not connected"
+  jq -e --arg id "$target" 'any(.[]; (.exit | not) and .id == $id)' <<<"$networks" >/dev/null \
+    || fail "No network named $target"
+  if [[ $want == on ]]; then
+    out=$(timeout 15 netbird networks select -a "$target" 2>&1) || fail "${out##*$'\n'}"
+  else
+    out=$(timeout 15 netbird networks deselect "$target" 2>&1) || fail "${out##*$'\n'}"
+  fi
+  ok
+}
+
+case "${1:-}" in
+  json) cmd_json ;;
+  up) cmd_up ;;
+  down) cmd_down ;;
+  exit) cmd_exit "${2:-}" ;;
+  route) cmd_route "${2:-}" "${3:-}" ;;
+  *) fail "usage: omabird json|up|down|exit NAME|none|route NAME on|off" ;;
+esac
