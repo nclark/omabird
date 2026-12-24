@@ -9,8 +9,8 @@ import "Model.js" as Model
 
 Panel {
   id: nb
-  moduleName: "omabird"
-  ipcTarget: "omabird"
+  moduleName: "io.github.nclark.omabird"
+  ipcTarget: "io.github.nclark.omabird"
   manageIpc: false
 
   // ---- Configuration ------------------------------------------------------
@@ -208,7 +208,7 @@ Panel {
   implicitHeight: button.implicitHeight
 
   IpcHandler {
-    target: "omabird"
+    target: "io.github.nclark.omabird"
 
     function open(): void { nb.open() }
     function close(): void { nb.close() }

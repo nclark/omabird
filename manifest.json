@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "id": "omabird",
+  "id": "io.github.nclark.omabird",
   "name": "NetBird",
   "version": "0.1.0",
   "author": "Neal Clark",

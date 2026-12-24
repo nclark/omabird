@@ -26,13 +26,22 @@ The panel has:
 omarchy plugin add https://github.com/nclark/omabird.git --enable
 ```
 
-That clones the repo into `~/.config/omarchy/plugins/omabird` and puts
+That clones the repo into `~/.config/omarchy/plugins/io.github.nclark.omabird` and puts
 the widget in the bar's right section. Update it later with
-`omarchy plugin update omabird`.
+`omarchy plugin update io.github.nclark.omabird`.
 
 Needs Omarchy 4 or newer (the Quickshell-based shell), `netbird` with its
 daemon running, `jq` and `wl-copy`. The daemon's
 socket is open to every user, so nothing runs as root.
+
+## Remove
+
+```bash
+omarchy plugin remove io.github.nclark.omabird
+```
+
+That takes the widget off the bar and deletes the plugin's folder. The cached
+network list in `~/.local/state/omabird/` can be deleted by hand.
 
 ## Using it
 
@@ -53,11 +62,11 @@ socket is open to every user, so nothing runs as root.
 From scripts and keybindings:
 
 ```bash
-omarchy-shell omabird toggle            # open/close the panel
-omarchy-shell omabird toggleConnection
-omarchy-shell omabird up                # also: down
-omarchy-shell omabird exit Home         # or: exit none
-omarchy-shell omabird status
+omarchy-shell io.github.nclark.omabird toggle       # open/close the panel
+omarchy-shell io.github.nclark.omabird toggleConnection
+omarchy-shell io.github.nclark.omabird up           # also: down
+omarchy-shell io.github.nclark.omabird exit Home    # or: exit none
+omarchy-shell io.github.nclark.omabird status
 ```
 
 The bundled script works on its own too:
@@ -106,7 +115,7 @@ omarchy plugin validate .
 omarchy agent look plugin .
 ```
 
-Then push, and run `omarchy plugin update omabird`.
+Then push, and run `omarchy plugin update io.github.nclark.omabird`.
 
 omabird is not affiliated with NetBird.
 
