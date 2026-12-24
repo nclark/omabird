@@ -109,3 +109,7 @@ omarchy agent look plugin .
 Then push, and run `omarchy plugin update omabird`.
 
 omabird is not affiliated with NetBird.
+
+## License
+
+[WTFPL](LICENSE).

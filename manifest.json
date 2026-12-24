@@ -4,6 +4,7 @@
   "name": "NetBird",
   "version": "0.1.0",
   "author": "Neal Clark",
+  "license": "WTFPL",
   "description": "NetBird status, connect/disconnect and exit node selection",
   "kinds": [
     "bar-widget"
